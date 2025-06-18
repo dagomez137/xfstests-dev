@@ -38,6 +38,7 @@ do_test()
 	local truncsize
 	local total_size=0
 	local avail_mem=`_available_memory_bytes`
+	[ "$FSTYP" = "tmpfs" ] && avail_mem=$((avail_mem - free_size_k * 1024))
 
 	# the number of AIO write operation
 	num_oper=$((RANDOM % 64 + 1))
