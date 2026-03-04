@@ -54,6 +54,10 @@
 #define RWF_ATOMIC	0x40
 #endif
 
+#ifndef RWF_WRITETHROUGH
+#define RWF_WRITETHROUGH	0x200
+#endif
+
 #define NUMPRINTCOLUMNS 32	/* # columns of data to print on each line */
 
 /* Operation flags (bitmask) */
@@ -116,6 +120,7 @@ enum {
 	OP_WRITE,
 	OP_WRITE_DONTCACHE,
 	OP_WRITE_ATOMIC,
+	OP_WRITE_THROUGH,
 	OP_MAPREAD,
 	OP_MAPWRITE,
 	OP_MAX_LITE,
@@ -207,6 +212,7 @@ int	aio = 0;
 int	uring = 0;
 int	mark_nr = 0;
 int	dontcache_io = 1;
+int	writethrough_io = 1;
 int	hugepages = 0;                  /* -h flag */
 int	do_atomic_writes = 1;		/* -a flag disables */
 
@@ -302,6 +308,7 @@ static const char *op_names[] = {
 	[OP_WRITE] = "write",
 	[OP_WRITE_DONTCACHE] = "write_dontcache",
 	[OP_WRITE_ATOMIC] = "write_atomic",
+	[OP_WRITE_THROUGH] = "write_through",
 	[OP_MAPREAD] = "mapread",
 	[OP_MAPWRITE] = "mapwrite",
 	[OP_TRUNCATE] = "truncate",
@@ -438,6 +445,7 @@ logdump(void)
 			break;
 		case OP_WRITE_DONTCACHE:
 		case OP_WRITE_ATOMIC:
+		case OP_WRITE_THROUGH:
 		case OP_WRITE:
 			prt("WRITE    0x%x thru 0x%x\t(0x%x bytes)",
 			    lp->args[0], lp->args[0] + lp->args[1] - 1,
@@ -1153,6 +1161,8 @@ dowrite(unsigned offset, unsigned size, int flags)
 
 	if (flags & RWF_ATOMIC)
 		log4(OP_WRITE_ATOMIC, offset, size, FL_NONE);
+	else if (flags & RWF_WRITETHROUGH)
+		log4(OP_WRITE_THROUGH, offset, size, FL_NONE);
 	else
 		log4(OP_WRITE, offset, size, FL_NONE);
 
@@ -2130,6 +2140,33 @@ test_dontcache_io(void)
 	return 1;
 }
 
+int
+test_writethrough_io(void)
+{
+	char buf[4096];
+	struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
+	int ret, e;
+
+	memset(buf, '\0', sizeof(buf));
+	ret = pwritev2(fd, &iov, 1, 0, RWF_WRITETHROUGH);
+	e = ret < 0 ? errno : 0;
+	if (e == EOPNOTSUPP) {
+		if (!quiet)
+			fprintf(stderr,
+				"main: filesystem does not support "
+				"writethrough IO, disabling!\n");
+		return 0;
+	}
+
+	if (ftruncate(fd, 0) != 0) {
+		perror("test_writethrough_io: failed to ftruncate to 0\n");
+		exit(132);
+	}
+
+
+	return 1;
+}
+
 void
 writefileimage()
 {
@@ -2520,6 +2557,12 @@ have_op:
 			goto out;
 		}
 		break;
+	case OP_WRITE_THROUGH:
+		if (!writethrough_io) {
+			log4(OP_WRITE_THROUGH, offset, size, FL_SKIPPED);
+			goto out;
+		}
+		break;
 	}
 
 	switch (op) {
@@ -2547,6 +2590,11 @@ have_op:
 			dowrite(offset, size, RWF_DONTCACHE);
 		else
 			dowrite(offset, size, 0);
+		break;
+
+	case OP_WRITE_THROUGH:
+		TRIM_OFF_LEN(offset, size, maxfilelen);
+		dowrite(offset, size, RWF_WRITETHROUGH);
 		break;
 
 	case OP_WRITE_ATOMIC:
@@ -3236,7 +3284,7 @@ main(int argc, char **argv)
 	setvbuf(stdout, (char *)0, _IOLBF, 0); /* line buffered stdout */
 
 	while ((ch = getopt_long(argc, argv,
-				 "0ab:c:de:fg:hi:j:kl:m:no:p:qr:s:t:uw:xyABD:EFJKHzCILN:TOP:RS:UWXZY",
+				 "0ab:c:de:fg:hi:j:kl:m:no:p:qr:s:t:uw:xyABD:EFGJKHzCILN:TOP:RS:UWXZY",
 				 longopts, NULL)) != EOF)
 		switch (ch) {
 		case 'a':
@@ -3434,6 +3482,9 @@ main(int argc, char **argv)
 			break;
 		case 'T':
 			dontcache_io = 0;
+			break;
+		case 'G':
+			writethrough_io = 0;
 			break;
 		case 'W':
 		        mapped_writes = 0;
@@ -3665,6 +3716,8 @@ main(int argc, char **argv)
 		dontcache_io = test_dontcache_io();
 	if (do_atomic_writes)
 		do_atomic_writes = test_atomic_writes();
+	if (writethrough_io)
+		writethrough_io = test_writethrough_io();
 
 	while (keep_running())
 		if (!test())
