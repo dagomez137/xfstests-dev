@@ -2158,7 +2158,7 @@ test_writethrough_io(void)
 		return 0;
 	}
 
-	if (ftruncate(fd, 0) != 0) {
+	if (ftruncate(fd, file_size) != 0) {
 		perror("test_writethrough_io: failed to ftruncate to 0\n");
 		exit(132);
 	}
